@@ -1,12 +1,13 @@
 import { clamp, lp, fin } from './util.js';
+import { VOICES } from './voices.js';
 
 /* ============================================================
    1. AUDIO ENGINE
    ------------------------------------------------------------
-   One voice: a shoreline. Surf gathers as you draw in, breaks at the
-   top, and drains through the exhale. There were three; the other two
-   were dropped rather than kept as also-rans, and the seven controls
-   in Adjust are the depth that replaced the breadth.
+   The sound is a shoreline. Surf gathers as you draw in, breaks at the
+   top, and drains through the exhale. Other voices, each a different
+   idea of what to map a breath onto, live in voices.js as experiments
+   and are swapped in live by setVoice(); they share this bus.
 
    Direction is the whole point of this rewrite. The old engine only
    ever saw |velocity|, so filling and emptying sounded identical.
@@ -57,7 +58,13 @@ export const Audio = {
   mix:{ swell:1, brk:1, foam:1, spray:1, under:1, bright:0.5, space:0.5 },
 
   widthG:null,                  // the mid/side width gain, Space's real work
-  voice:null,                   // the one built voice
+  voice:null,                   // the voice that is sounding
+  // Which voice to build. Shore is the app's sound; the rest are experiments
+  // from voices.js, picked under "Try" and swapped live by setVoice().
+  voiceName:'shore',
+  // "Travel": the sound moves across the stereo field with the breath, left
+  // when empty and right when full. An experiment, off unless asked for.
+  travel:false, travelP:null,
   m:null,                       // the per-frame bundle, allocated once
   dir:-1, wasIn:false, hit:0,   // held breath direction, break-to-foam decay
   lastTop:0, lastBottom:0,
@@ -93,14 +100,20 @@ export const Audio = {
     // nothing else.
     const P = p => { if(!ctx.createStereoPanner) return G(1);
                      const n=ctx.createStereoPanner(); n.pan.value=p; return n; };
+    // These two read the clock when called rather than when start() ran: a
+    // voice swapped in later builds with them too.
     const O = (freq,type,gain,dest,detune) => {
       const o=ctx.createOscillator(); o.type=type; o.frequency.value=freq;
       if(detune) o.detune.value=detune;
-      const g=G(gain); o.connect(g); g.connect(dest); o.start(t);
+      const g=G(gain); o.connect(g); g.connect(dest); o.start(ctx.currentTime);
       return {o,g};
     };
+    // Each voice loops the shared noise buffer from its own random offset, so
+    // two voices crossfading are decorrelated and a voice can be stopped
+    // without touching the other.
     const LOOP = buf => {
-      const s=ctx.createBufferSource(); s.buffer=buf; s.loop=true; s.start(t); return s;
+      const s=ctx.createBufferSource(); s.buffer=buf; s.loop=true;
+      s.start(ctx.currentTime, Math.random()*buf.duration); return s;
     };
 
     // ---- output chain: voice -> (dry | room) -> mix -> master -> limiter
@@ -143,13 +156,19 @@ export const Audio = {
     //      Two independent channels — all of the voice's stereo comes from that
     //      decorrelation rather than from a panner.
     this.surfBuf = this.noiseBuffer(ctx, 8, 2);
-    const surf = LOOP(this.surfBuf);
 
-    this.voice = this.buildShore({ctx, t, G, F, P, O, surf, surfBuf:this.surfBuf});
-    this.voice.out.connect(wIn);
+    // Travel sits between every voice and the width network, so it moves
+    // whichever voice is sounding. A plain gain where there is no panner.
+    const travelP = this.travelP = P(0);
+    travelP.connect(wIn);
     wMerge.connect(dry);
-    wMerge.connect(this.voice.send);
-    this.voice.send.connect(conv);
+
+    // Everything a voice builder needs, kept so setVoice() can build another
+    // one later into the same bus. `cache` holds buffers a voice computes once
+    // per context.
+    this.kit = {ctx, G, F, P, O, LOOP, surfBuf:this.surfBuf, mix:this.mix,
+                cache:{}, wMerge, conv};
+    this.voice = this.buildVoice(this.voiceName);
     this.voice.out.gain.value = this.voice.trim;
 
     // Built once: frame() runs 60 times a second for as long as the session
@@ -235,15 +254,53 @@ export const Audio = {
     return buf;
   },
 
+  /** Names of every voice, shore first: the picker in Adjust is built from this. */
+  voices(){ return ['shore', ...Object.keys(VOICES)]; },
+
+  /** Build a voice by name and wire it into the bus at zero level. Its own
+      sources are started; the caller brings `out` up. */
+  buildVoice(name){
+    const k = this.kit;
+    const v = (name !== 'shore' && VOICES[name]) ? VOICES[name](k) : this.buildShore(k);
+    v.name = VOICES[name] ? name : 'shore';
+    v.out.connect(this.travelP);
+    k.wMerge.connect(v.send);
+    v.send.connect(k.conv);
+    return v;
+  },
+
+  /** Swap the sounding voice, crossfading over 0.8 s. Safe at any time: before
+      the context exists it only records the choice, which start() then builds.
+      The outgoing voice is stopped and unhooked once it is silent. */
+  setVoice(name){
+    if(!this.voices().includes(name)) name = 'shore';
+    this.voiceName = name;
+    if(!this.ready || !this.voice || this.voice.name === name) return;
+    const ctx = this.ctx, t = ctx.currentTime, X = 0.8;
+    const old = this.voice;
+    const nu = this.voice = this.buildVoice(name);
+    nu.out.gain.setValueAtTime(0, t);
+    nu.out.gain.linearRampToValueAtTime(nu.trim, t + X);
+    old.out.gain.cancelScheduledValues(t);
+    old.out.gain.setValueAtTime(clamp(fin(old.out.gain.value, old.trim), 0, 2), t);
+    old.out.gain.linearRampToValueAtTime(0, t + X);
+    setTimeout(()=>{
+      try{ if(old.stop) old.stop(); }catch(e){}
+      try{ old.out.disconnect(); old.send.disconnect(); }catch(e){}
+    }, (X + 0.4)*1000);
+  },
+
   /* ============================================================
-     VOICE: shore — the one sound the app makes
+     VOICE: shore — the app's own sound
      ============================================================ */
   /* Ends in `out`, at level `trim`. There were three voices and a picker; the
      other two were deleted rather than left as also-rans, and the seven
      controls in Adjust are the depth that replaced the breadth. */
   buildShore(k){
-    const {ctx,G,F,P,O,surf} = k;
+    const {ctx,G,F,P,O,LOOP} = k;
+    const surf = LOOP(k.surfBuf);
     const out=G(0), send=G(0.45), trim=1.0;
+    const oscs = [];
     let lastRich=0;
     // The one-shots fire outside frame(), so they read the live mix directly
     // rather than the per-frame bundle.
@@ -265,7 +322,7 @@ export const Audio = {
     // than the slowest breath the app accepts, so the movement never counts time.
     const spF=F('bandpass',2200,1.2), spG=G(0), spPan=P(0);
     surf.connect(spF); spF.connect(spG); spG.connect(spPan); spPan.connect(out);
-    if(spPan.pan) O(0.055,'sine',0.55,spPan.pan);
+    if(spPan.pan) oscs.push(O(0.055,'sine',0.55,spPan.pan));
 
     // Undertow: the drag back down the beach, strongest at the very bottom.
     const unF=F('lowpass',90,1.1), unG=G(0);
@@ -279,6 +336,7 @@ export const Audio = {
 
     return {
       out, send, trim,
+      stop(){ try{ surf.stop(); }catch(e){} for(const o of oscs) try{ o.o.stop(); }catch(e){} },
       frame(m){
         lastRich = m.rich;
         const X = m.mix;
@@ -415,6 +473,12 @@ export const Audio = {
     if(this.widthG)
       this.widthG.gain.setTargetAtTime(
         clamp(0.35 + 1.55*fin(this.mix.space, 0.5), 0.1, 2.2), t, 0.5);
+
+    // Travel: empty is left, full is right, 0.75 of the way to each side so
+    // neither end collapses into one ear. tau = 0.25 s follows a stroke
+    // without tracking sensor jitter.
+    if(this.travelP && this.travelP.pan)
+      this.travelP.pan.setTargetAtTime(this.travel ? clamp((lvl - 0.5)*1.5, -0.75, 0.75) : 0, t, 0.25);
 
   },
 

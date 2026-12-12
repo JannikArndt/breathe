@@ -616,6 +616,110 @@ check('and says nothing while you are breathing', $('noticeTitle').textContent =
         `${byLevel} parameters differ`);
 }
 
+/* ---------------------------------------------------------------- voices */
+// The experimental voices under Try. Each one is swapped in live, mid-session,
+// the way a finger would do it, and has to keep the engine's contract: it says
+// which way you are going and how far, its one-shots build, the shore's own
+// sliders step aside while it sounds, and nothing it leaves behind keeps
+// running once it has been swapped out.
+{
+  const { Audio } = await import(resolve(root, 'src/audio.js'));
+  const pick = $('voicePick');
+  const buttons = pick.querySelectorAll('button');
+  const inMarkup = buttons.map(b => b.getAttribute('data-value'));
+  check('the voice picker offers every voice the engine has, in order',
+        JSON.stringify(inMarkup) === JSON.stringify(Audio.voices()),
+        `markup ${inMarkup.join(',')} / engine ${Audio.voices().join(',')}`);
+  check('and starts on the shore', Audio.voiceName === 'shore' &&
+        buttons[0].getAttribute('aria-pressed') === 'true');
+
+  ctx.arm();                                  // from here, a .value write is a rule break
+  const snap = () => ctx.params().map(p => p.value);
+  const differ = (a, b) => {
+    let n = 0;
+    for(let i=0;i<Math.min(a.length, b.length);i++){
+      if(!Number.isFinite(a[i]) || !Number.isFinite(b[i])) continue;
+      if(Math.abs(a[i]-b[i]) / Math.max(Math.abs(a[i]), Math.abs(b[i]), 1e-6) > 0.05) n++;
+    }
+    return n;
+  };
+  const hold = (f, secs) => { for(let i=0;i<secs*60;i++){ ctx.advance(1/60); Audio.frame(f); } };
+  const base = {level:0.5, speed:0.5, rich:0.5, bpm:6, dt:1/60};
+
+  for(const b of buttons.slice(1)){
+    const name = b.getAttribute('data-value');
+    b.click();
+    await settle();
+    check(`${name}: picking it swaps the voice`, Audio.voiceName === name && Audio.voice.name === name &&
+          b.getAttribute('aria-pressed') === 'true');
+    check(`${name}: the shore's own sliders step aside`,
+          ['mSwell','mFoam','mSpray','mUnder'].every(id => $(id).parentNode.classList.contains('hidden')) &&
+          !$('mBreak').parentNode.classList.contains('hidden'));
+    hold({...base, vel:0.24, inhaling:true}, 2);
+    const inward = snap();
+    hold({...base, vel:-0.24, inhaling:false}, 2);
+    const outward = snap();
+    const byDir = differ(inward, outward);
+    check(`${name}: inhaling and exhaling do not sound the same`, byDir >= 3, `${byDir} parameters differ`);
+    hold({...base, level:0.05, vel:0.24, inhaling:true}, 2);
+    const low = snap();
+    hold({...base, level:0.95, vel:0.24, inhaling:true}, 2);
+    const high = snap();
+    const byLvl = differ(low, high);
+    check(`${name}: the top of a breath does not sound like the bottom`, byLvl >= 2, `${byLvl} parameters differ`);
+    const before = ctx.nodes.length;
+    Audio.dispatch('top', 0.8); Audio.dispatch('bottom', 0.8);
+    check(`${name}: it has a sound for each end of a breath`, ctx.nodes.length > before + 3,
+          `${ctx.nodes.length - before} nodes`);
+  }
+
+  // Steps is the one voice that speaks in events rather than levels: a full
+  // inhale has to climb the whole ladder, one note per rung.
+  hold({...base, level:0.06, vel:0.3, inhaling:true}, 0.5);
+  const oscBefore = ctx.nodes.filter(n => n.kind === 'osc').length;
+  for(let i=0;i<=120;i++){ ctx.advance(1/60); Audio.frame({...base, level:0.06 + 0.92*i/120, vel:0.3, inhaling:true}); }
+  const plucked = ctx.nodes.filter(n => n.kind === 'osc').length - oscBefore;
+  check('steps: a full breath in plucks every rung once', plucked === 14,
+        `${plucked} oscillators, two per note`);
+  hold({...base, level:0.98, vel:0, speed:0, inhaling:true}, 3);
+  const oscHeld = ctx.nodes.filter(n => n.kind === 'osc').length;
+  for(let i=0;i<180;i++){
+    ctx.advance(1/60);
+    Audio.frame({...base, level:0.98 + 0.03*Math.sin(i/5), vel:0, speed:0, inhaling:true});
+  }
+  check('steps: a held breath stays quiet', ctx.nodes.filter(n => n.kind === 'osc').length === oscHeld);
+
+  await new Promise(r => setTimeout(r, 500));
+  await settle(12);
+  const prefs = await Store.readPrefs();
+  check('the voice is saved with the other settings', prefs.voice === 'steps', String(prefs.voice));
+
+  // Travel: the breath crosses the stereo field, whichever voice is sounding.
+  $('tglTravel').click();
+  check('travel can be switched on', mod.Flags.travel === true && Audio.travel === true);
+  const pan = Audio.travelP.pan;
+  hold({...base, level:0.95, vel:0.1, inhaling:true}, 0.5);
+  const right = pan.value;
+  hold({...base, level:0.05, vel:-0.1, inhaling:false}, 0.5);
+  const left = pan.value;
+  check('a full breath sits right and an empty one left', right > 0.5 && left < -0.5,
+        `full ${right.toFixed(2)}, empty ${left.toFixed(2)}`);
+  $('tglTravel').click();
+  hold(base, 0.5);
+  check('and switched off it sits in the middle', Audio.travelP.pan.value === 0);
+
+  buttons[0].click();
+  await settle();
+  check('back to the shore brings its sliders back', Audio.voiceName === 'shore' &&
+        ['mSwell','mFoam','mSpray','mUnder'].every(id => !$(id).parentNode.classList.contains('hidden')));
+  // Every swap stops the outgoing voice once its fade is over. A voice left
+  // running under silence is CPU spent on a phone with its screen locked.
+  await new Promise(r => setTimeout(r, 1300));
+  const looping = ctx.nodes.filter(n => n.kind === 'bufferSource' && n.loop && n.started && !n.stopped);
+  check('voices swapped out stop running', looping.length === 1, `${looping.length} loops still playing`);
+  check('swapping voices writes no .value directly', ctx.directSets() === 0, ctx.directSets() + ' direct sets');
+}
+
 /* ---------------------------------------------------------------- end */
 // End must never leave the summary behind a dimmed screen. The tap that ends a
 // session goes through the catcher first, so nothing else would wake it.
@@ -678,6 +782,8 @@ check('the session was written to the store', metas.length === 1, metas.length +
 if(metas.length){
   const m = metas[0];
   check('the recording knows which release made it', !!(m.app && m.app.build), JSON.stringify(m.app));
+  check('the recording says which voice it was made with', m.app && m.app.voice === 'shore',
+        JSON.stringify(m.app && m.app.voice));
   check('the recording carries the sensitivity it ran at',
         m.app && typeof m.app.sensitivity === 'number', String(m.app && m.app.sensitivity));
 

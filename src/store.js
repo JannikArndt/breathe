@@ -790,6 +790,7 @@ export const Recorder = {
    *   breath             {inhaleSec, exhaleSec}      one per detected cycle
    *   lead               {waves, follow, sinceBegin} once, at the handover
    *   recording-truncated {afterSec}                 only past the 45-minute cap
+   *   voice              {name}                      when the voice is changed mid-session
    *
    * This list said `recalibrate` and `signal-lost`/`signal-back` when nothing
    * has ever emitted any of the three, so anyone reading an export went looking

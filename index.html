@@ -185,6 +185,30 @@
     <span class="sub-note" data-t="adj.try.note">off by default, and not sure of themselves yet</span>
   </h3>
 
+  <!-- Each voice maps the breath onto something different: the shore onto a
+       wave, wind onto pitch, rain onto how many drops fall, whisper onto a
+       vowel, steps onto notes you can count. The order and the values match
+       Audio.voices(); tools/smoke.mjs holds them together. -->
+  <div class="row wrap">
+    <label><span data-t="adj.voice">Voice</span>
+      <span class="hint" data-t="adj.voice.hint">other ways to hear your breathing; tap one and listen</span>
+    </label>
+    <div class="seg" id="voicePick" role="group" data-t-aria="adj.voice" aria-label="Voice">
+      <button type="button" data-value="shore" data-t="voice.shore">Shore</button>
+      <button type="button" data-value="wind" data-t="voice.wind">Wind</button>
+      <button type="button" data-value="rain" data-t="voice.rain">Rain</button>
+      <button type="button" data-value="whisper" data-t="voice.whisper">Whisper</button>
+      <button type="button" data-value="steps" data-t="voice.steps">Steps</button>
+    </div>
+  </div>
+
+  <div class="row">
+    <label><span data-t="adj.travel">Breath moves across</span>
+      <span class="hint" data-t="adj.travel.hint">the sound travels from left to right as you fill; best with headphones</span>
+    </label>
+    <button class="toggle" id="tglTravel" role="switch" aria-checked="false" aria-label="Breath moves across"></button>
+  </div>
+
   <div class="row">
     <label><span data-t="adj.heard">Show what it hears</span>
       <span class="hint" data-t="adj.heard.hint">shades the trace where it reads you as holding</span>

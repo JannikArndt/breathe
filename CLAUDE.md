@@ -28,7 +28,8 @@ manifest.webmanifest    name, colours and icon for an installed copy
 icons/                  Home Screen PNGs (180, 192, 512, maskable 512, favicon 32), all in sw.js SHELL
 sw.js                   service worker: offline, and the update flow
 src/util.js             0. helpers, the shared palette, the canvas fitter
-src/audio.js            1. the audio engine
+src/audio.js            1. the audio engine, and the shore voice
+src/voices.js           1b. experimental voices: wind, rain, whisper, steps
 src/breath.js           2. the breath tracker
 src/pulse.js            3. experimental heart rate
 src/store.js            4. Recorder and Store (IndexedDB)
@@ -50,6 +51,7 @@ tools/stub/             the DOM, Web Audio and IndexedDB those tests run against
 tools/replay.mjs        replays an exported session through the real tracker
 tools/analyze.mjs       describes a recorded session: timing, depth, stillness
 tools/onset.mjs         measures how early the sound starts at BOTH ends of a breath
+tools/audition.mjs      renders every voice to WAV from a real recording (needs Playwright; not in CI)
 ```
 
 ---
@@ -82,7 +84,8 @@ comment in the codebase refers to them.
 |---|---|
 | `src/util.js` | `$`, `clamp`, `lerp`, `TAU`, `lp()` one-pole filter, `fin()` finite guard, `notice()` toast, `fitCanvas()`, `palette()`/`alpha()` |
 | `src/i18n.js` | `LANGS`, the string tables, `t()`, `n()` localised decimal, `apply()` |
-| `src/audio.js` | `Audio` — one voice (shore), procedural noise and impulse response, mid/side width, per-frame parameter updates |
+| `src/audio.js` | `Audio` — the shared bus (procedural noise and impulse response, mid/side width, travel panner, limiter), the shore voice, `setVoice()` live swapping, per-frame parameter updates |
+| `src/voices.js` | `VOICES` — the experimental voices, each a builder returning `{out, send, trim, frame, top, bottom, stop}` |
 | `src/breath.js` | `Breath` — filtering, continuous axis tracking, projection, AGC, cycle detection, rest, confidence, phase |
 | `src/pulse.js` | `Pulse` — experimental heart rate from the same accelerometer |
 | `src/hr.js` | `HR` — the same estimator run over a stored recording's raw motion, chunked, after the fact |
@@ -90,12 +93,12 @@ comment in the codebase refers to them.
 | `src/review.js` | `Review` — one screen per session (End lands on it, so does a row in the browser), the segmentation and window statistics behind its numbers, and the browser itself |
 | `src/main.js` | `RELEASES`/`Updater`/`Log`, `UI`/`el`, `Pace`, `Shore` and `Lead`, the control table, permissions, wake lock, session lifecycle, rAF loop, canvas drawing, event wiring |
 
-The dependency graph is a DAG and should stay one. Everything imports `util`; `hr` imports
+The dependency graph is a DAG and should stay one. Everything imports `util`; `audio` imports `voices`; `hr` imports
 `pulse`; `review` imports `store` and `hr`; `main` imports the rest. **Nothing imports `main`** — that is what keeps
 the tracker loadable in Node without a DOM, which is what every tool in `tools/` relies
 on. If a helper in `main` is wanted somewhere else, move it to `util`, as `fitCanvas` was.
 
-`audio`, `breath`, `pulse`, `store`, `hr` and `review` **must be inert at import time**: no
+`audio`, `voices`, `breath`, `pulse`, `store`, `hr` and `review` **must be inert at import time**: no
 `document.getElementById`, no `indexedDB`, no `new AudioContext`, only inside methods.
 `main` is the exception — it wires the DOM as it loads, which is safe because
 `<script type="module">` is deferred.
@@ -707,8 +710,23 @@ heartbeat.** Say so wherever the number is discussed.
   exactly as the user slowed down — the app rewarded slowness with `rich` while fading
   out its most breath-like layer. `frame()` divides by the peak the current rate
   implies. Do not replace that with a constant.
-- **One voice, seven controls.** Shore is the only sound; Tide and Harmonium were deleted
-  rather than kept as also-rans. `Audio.mix` carries swell, brk, foam, spray, under
+- **Shore is the sound; the others are experiments, and they are concepts rather than
+  presets.** `src/voices.js` holds four more, picked under Try (`voicePick`, a `CHOICES`
+  row, saved as `voice`) and swapped live by `Audio.setVoice()` with a 0.8 s crossfade —
+  the outgoing voice is stopped and unhooked once silent, and `tools/smoke.mjs` checks
+  nothing is left looping. Each maps the breath onto something different: wind onto the
+  spectrum, rain onto *density*, whisper onto a vowel, steps onto counted notes. A new
+  one should be a new mapping, not a new timbre on an old one. Every voice must pass
+  the same two checks the shore does (inhale ≠ exhale, top ≠ bottom), carry a `top()`
+  and a `bottom()` that are unlike each other, and come within ~2 dB of the shore on
+  `tools/audition.mjs` — rain was 6 dB hot and peaking at 0.98 until that tool
+  measured it. A voice that earns its keep becomes the default by the owner's call,
+  not by quiet promotion. **Travel** (`tglTravel`) pans whichever voice is sounding
+  with level — left empty, right full — through one `StereoPanner` ahead of the
+  width network.
+- **Seven controls, and four of them are the shore's.** Tide and Harmonium were deleted
+  rather than kept as also-rans. Swell, foam, spray and undertow hide while another
+  voice sounds; break, brightness and space mean the same thing in every voice. `Audio.mix` carries swell, brk, foam, spray, under
   (0–1.5, so a layer can be pushed past its designed level), and bright/space (0–1).
   `setMix(key, v)` is safe at any time. Brightness moves every filter corner together over
   ±1.55 octaves, **except the undertow, which follows at `br^0.35`** — taking the bottom
@@ -717,7 +735,9 @@ heartbeat.** Say so wherever the number is discussed.
   water behind a `tone` control; the owner called them annoying and asked what they were
   for, which is the right question — they read as a drone laid over the sea rather than as
   part of it. Deleted, control and all. Do not reintroduce a pitch centre "for warmth";
-  `rich` is the warmth channel.
+  `rich` is the warmth channel. The one pitched sound is the *steps* experiment, and it
+  stays on the right side of that line by construction: plucked, pentatonic, nothing in
+  it sustains, and it carries information (how far you breathed) rather than warmth.
 - **Space is width first, reverb second.** A send alone was inaudible, and correctly so:
   the voice is entirely noise, and convolved noise still sounds like noise because there is
   no transient for a room to smear. Space now drives a mid/side width gain (0.35 narrow,
@@ -938,6 +958,20 @@ the hysteresis would trip early. Use it to check a DSP change against real breat
 `axis` line is recomputed from the session's `axis` events rather than read out of
 `calibration`, because that field was filled from the last event — sampled while the phone
 was being picked up — in anything exported before 0.20.0. See `recordings/CLAUDE.md` §6.
+
+### Hearing a voice
+
+`tools/audition.mjs` renders every voice — the real `src/audio.js` and `src/voices.js`,
+unmodified — in headless Chromium's `OfflineAudioContext`, driven by a recording's
+`level` and `rest` channels, and writes one WAV each plus a table: RMS through the
+inhale, exhale and holds, and a zero-crossing brightness per direction. The stub in
+`tools/stub/` makes no sound, so this is the only level check there is. It needs
+Playwright, which the app must not; it is a desk tool and stays out of `verify.mjs`.
+
+```bash
+node tools/audition.mjs recordings/breathe-20260904-1907.json --from 200 --to 290 --m4a
+node tools/audition.mjs --demo --voices shore,steps
+```
 
 ### Language
 

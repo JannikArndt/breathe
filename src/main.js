@@ -36,6 +36,16 @@ function touched(){
     notes for someone who has never seen the code — what the sound or the
     screen does differently, never how. */
 const RELEASES = [
+  {v:'0.23.0', date:'2026-12-12', notes:[
+    'Four new ways to hear your breathing, under Try in Adjust. Tap one and the wave on the home screen is heard through it straight away; mid-session it changes on the next breath. The shore stays the default.',
+    'Wind: air drawn through a gap. A thin whistle that climbs as you breathe in, a broad gust that falls as you breathe out.',
+    'Rain: drops gather into a shower as you breathe in and thin out to single drips as you breathe out. While you hold still, a drip now and then.',
+    'Whisper: no notes, just a breathed vowel — a thin "hee" on the way in, "haa" opening into "hoo" on the way out.',
+    'Steps: your breath is cut into eight rungs, and each one plays a note as you pass it — up a ladder on the way in, down it on the way out — so you can count how far each breath went. Nothing in it holds a note.',
+    'Breath moves across: the sound travels from your left ear to your right as you fill, and back as you empty. Works with any voice; best with headphones.',
+    'With another voice chosen, the four sliders that only shape the shore step aside. Break, Brightness and Space work for every voice.',
+    'A recording notes which voice it was made with.'
+  ]},
   {v:'0.22.2', date:'2026-10-26', notes:[
     'The icon on your Home Screen is a proper one now: the same ring on deep teal, filling the whole tile, and the name under it is "breathe". Added to the Home Screen before, it could show up with white corners. To see the new one, remove the old icon and add the app again.'
   ]},
@@ -523,6 +533,10 @@ async function begin(sensorP, audioP){
       // followed, so a recording cannot be interpreted without it.
       sensitivity: Breath.sensitivity,
       pulse:       Pulse.enabled,
+      // The voice changes what the recording sounded like, not what it
+      // measured — but a session judged by ear needs to say which ear.
+      voice:       Audio.voiceName,
+      travel:      Audio.travel,
       // which release produced this session, so a recording made before an
       // algorithm change can be told from one made after it
       build:       BUILD.v,
@@ -1418,17 +1432,41 @@ const SLIDERS = [
    costs a tap and keeping it costs nothing. They are grouped under "Try" in
    Adjust rather than mixed in with the settled controls, because a control the
    app is not sure of should say so. */
-export const Flags = { heard:false, dim:false, depthBreak:false, lead:true };
+export const Flags = { heard:false, dim:false, depthBreak:false, lead:true, travel:false };
+
+/* The voice: shore, or one of the experiments in voices.js. Picking one swaps
+   it live — on the home screen the wave you are watching is heard through it at
+   once, and mid-session the next breath is. The four shore-only layer sliders
+   step aside while another voice is sounding, because they would do nothing;
+   Break, Brightness and Space mean the same thing in every voice and stay. */
+const SHORE_ONLY = ['mSwell', 'mFoam', 'mSpray', 'mUnder'];
+function useVoice(name){
+  Audio.setVoice(name);
+  const shore = Audio.voiceName === 'shore';
+  for(const id of SHORE_ONLY) $(id).parentNode.classList.toggle('hidden', !shore);
+  if(UI.state === 'running') Recorder.event('voice', {name: Audio.voiceName});
+}
+/** A tap on a voice, rather than a restore: on the home screen, play its crest
+    once the crossfade is under way, so the choice is heard before the next
+    wave comes round. Mid-session it would land in the middle of a breath. */
+function previewVoice(){
+  if(UI.state !== 'idle') return;
+  setTimeout(()=>Audio.dispatch('top', 0.8), 350);
+}
 
 /* Pick-one controls. Neither a slider nor a switch, so a third table rather
    than a hand-wired exception — the point of the tables is that a control
    cannot be wired to its effect and forgotten by the thing that saves it. */
+// id, key, current value, options (null: the buttons are in the markup, so
+// their English lives there like every other label), apply, and optionally
+// what a tap does beyond applying.
 const CHOICES = [
   ['langPick', 'lang', () => pickLang(), LANGS, code => {
     setLang(code);
     applyLang();
     repaintLabels();
   }],
+  ['voicePick', 'voice', () => Audio.voiceName, null, useVoice, previewVoice],
 ];
 
 const TOGGLES = [
@@ -1450,6 +1488,7 @@ const TOGGLES = [
     else if(UI.state === 'running') Dim.arm();
   }],
   ['tglDepth',  'depthBreak', on => { Flags.depthBreak = on; }],
+  ['tglTravel', 'travel', on => { Flags.travel = on; Audio.travel = on; }],
 ];
 
 /* ---------- dimming ----------
@@ -1489,27 +1528,43 @@ function collectSettings(){
   const out = {};
   for(const [id, key] of SLIDERS) out[key] = parseInt($(id).value, 10);
   for(const [id, key] of TOGGLES) out[key] = $(id).getAttribute('aria-checked') === 'true';
+  for(const [, key, now] of CHOICES) if(key !== 'lang') out[key] = now();
   out.lang = getLang();
   return out;
 }
 
+/** The values a pick-one row can take, from its table entry or its markup. */
+function choiceValues(id){
+  const row = CHOICES.find(c => c[0] === id);
+  if(row[3]) return row[3].map(o => o[0]);
+  return [...$(id).querySelectorAll('button')].map(b => b.getAttribute('data-value'));
+}
+
 /** Build the pick-one rows and wire them. */
 function buildChoices(){
-  for(const [id, key, , options, apply] of CHOICES){
+  for(const [id, key, , options, apply, onPick] of CHOICES){
     const host = $(id);
-    host.textContent = '';
-    for(const [code, label] of options){
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.dataset.value = code;
-      b.textContent = label;
+    if(options){
+      host.textContent = '';
+      for(const [code, label] of options){
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.setAttribute('data-value', code);
+        b.textContent = label;
+        host.appendChild(b);
+      }
+    }
+    for(const b of host.querySelectorAll('button')){
+      if(b.getAttribute('data-wired') === '1') continue;
+      b.setAttribute('data-wired', '1');
       b.setAttribute('aria-pressed', 'false');
+      const code = b.getAttribute('data-value');
       b.addEventListener('click', ()=>{
         apply(code);
         paintChoice(id);
         saveSettings();
+        if(onPick) onPick(code);
       });
-      host.appendChild(b);
     }
   }
 }
@@ -1518,7 +1573,7 @@ function paintChoice(id){
   const row = CHOICES.find(c => c[0] === id);
   const now = row[2]();
   for(const b of $(id).querySelectorAll('button'))
-    b.setAttribute('aria-pressed', String(b.dataset.value === now));
+    b.setAttribute('aria-pressed', String(b.getAttribute('data-value') === now));
 }
 
 /* The labels the script owns rather than the markup: they change with state,
@@ -1615,15 +1670,15 @@ function applySettings(p){
   setLang(pickLang(p.lang));
   applyLang();
   buildChoices();
-  paintChoice('langPick');
+  for(const [id, key, , , apply] of CHOICES)
+    if(key !== 'lang' && choiceValues(id).includes(p[key])) apply(p[key]);
+  for(const [id] of CHOICES) paintChoice(id);
   repaintLabels();
 }
 
 $('notice').addEventListener('click', ()=>$('notice').classList.remove('show'));
 window.addEventListener('resize', ()=>{ if(UI.state!=='idle'){ drawDial(Breath.level()); drawTrace(); } });
 
-/* ---------- voice picker ---------- */
-// built from Audio.voices so the markup and the engine cannot drift apart
 /* ---------- recordings ---------- */
 function refreshStorageRow(){
   const meter = $('storeMeterFill'), bar = $('storeMeter');

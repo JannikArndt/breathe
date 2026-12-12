@@ -349,6 +349,14 @@ body.dimmed .dim-catch{
 }
 .seg button[aria-pressed="true"]{background:var(--glass);color:var(--ink)}
 
+/* A pick-one row with more options than fit beside its label: the options
+   drop to a line of their own and share it. Five voices in German on a 320 px
+   phone is the case it is sized for; anything wider wraps rather than
+   running the labels into each other. */
+.row.wrap{flex-wrap:wrap}
+.row.wrap .seg{flex:1 1 100%;flex-wrap:wrap}
+.row.wrap .seg button{flex:1 1 auto;padding:8px 6px;letter-spacing:0}
+
 /* ---------- recording rows in Adjust ---------- */
 
 /* Buttons living inside a .row rather than a .bar. The base rule gives

@@ -102,6 +102,23 @@ One voice: a shoreline. Surf gathers as you draw in, breaks at the top, and drai
 the exhale. There were three, picked from a menu; the other two were deleted rather than
 kept as also-rans, and the seven controls in Adjust are the depth that replaced the breadth.
 
+**Experiments: other ideas of what a breath should sound like.** Under Try in Adjust,
+four more voices can be swapped in live — on the home screen the wave is heard through
+the new one at once. Each tests a different mapping rather than a different timbre:
+
+| Voice | The breath is mapped onto | In | Out | Held |
+|---|---|---|---|---|
+| Wind | the spectrum | a narrow whistle climbing ~2.3 octaves | a broad gust falling | low air |
+| Rain | density | drops gather into a shower | thinning to single drips | a drip now and then |
+| Whisper | a vowel (formants, no pitch) | a thin "hee" through the teeth | "haa" opening into "hoo" | near silence |
+| Steps | counted position | a note per rung, up a pentatonic ladder | down the ladder, rounder and longer | silence |
+
+*Breath moves across* pans any of them with depth, left empty and right full.
+`tools/audition.mjs` renders each one from a real recording; measured on
+`breathe-20260904-1907` 200–290 s, all five sit within 2 dB of each other (−35 to −37
+dBFS RMS). Which of these is worth keeping is a question for an ear on a belly, not for
+that table.
+
 | Control | What it moves |
 |---|---|
 | Swell | the body of the wave — a resonant low-pass that tightens as you draw in, so it gathers rather than merely getting louder |
